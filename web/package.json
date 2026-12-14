@@ -3,14 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "AudioLibreaMe — Versión Web PWA multiplataforma instalable (100 % local en el navegador con Piper VITS + ONNX Runtime Web + IndexedDB)",
+  "description": "AudioLibreaMe \u2014 Versi\u00f3n Web PWA multiplataforma instalable (100 % local en el navegador con Piper VITS + ONNX Runtime Web + IndexedDB)",
   "scripts": {
+    "predev": "npm run sync-assets",
     "dev": "vite",
-    "sync-assets": "node scripts/sync-runtime-assets.mjs",
-    "build": "tsc --noEmit && vite build",
-    "verify-dist": "node scripts/verify-dist.mjs",
+    "sync-assets": "cd ../web-universal && npm ci && npm run sync-assets",
+    "build": "cd ../web-universal && npm run build && rm -rf ../web/dist && cp -r dist ../web/dist",
+    "verify-dist": "cd ../web-universal && npm run verify-dist",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "cd ../web-universal && npm test",
+    "pretest:watch": "npm run sync-assets",
     "test:watch": "vitest"
   },
   "dependencies": {

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+public/wasm/
+public/assets/models/**/*.onnx
+# Binarios propios versionados como texto en assets-src/*.b64 y
+# regenerados por sync-assets (ver README): no versionar el binario.
+public/assets/apple-touch-icon.png
+public/assets/icon-192.png
+public/assets/icon-512.png
+public/assets/img_empty_library.jpg
+public/assets/fonts/lora.ttf
+public/assets/fonts/plus_jakarta_sans.ttf
+*.local

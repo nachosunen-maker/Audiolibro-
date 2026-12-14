@@ -1,0 +1,134 @@
+name: Deploy AudioLibreaMe Web to Firebase Hosting (manual)
+
+# SOLO MANUAL: este workflow no se ejecuta al hacer push.
+# Antes de lanzarlo hay que:
+#   1. Aprobar el despliegue.
+#   2. Configurar OIDC (Workload Identity Federation) para ESTE repositorio:
+#      la condición del proveedor debe aceptar
+#        assertion.repository == 'nachosunen-maker/AudioLibreaMe-'
+#        && assertion.ref == 'refs/heads/main'
+#      (la configuración anterior estaba atada a nachosunen-maker/Audiolibro-).
+#   3. Crear la variable de repositorio GCP_WORKLOAD_IDENTITY_PROVIDER
+#      (Settings -> Secrets and variables -> Actions -> Variables) con formato
+#      projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>/providers/<PROVIDER_ID>
+#   4. Dar a la cuenta de servicio los roles de Firebase Hosting y vincularla
+#      al principal de este repositorio (roles/iam.workloadIdentityUser).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: firebase-hosting-live
+  cancel-in-progress: false
+
+jobs:
+  build_and_deploy:
+    name: Test, Build & Deploy Web PWA (Firebase Hosting)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run automated Vitest suite
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify production dist bundle
+        run: npm run verify-dist
+
+      - name: Verify Workload Identity Provider variable is configured
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          if [ -z "$WIF_PROVIDER" ]; then
+            echo "ERROR: Falta la variable de repositorio GCP_WORKLOAD_IDENTITY_PROVIDER en GitHub Actions."
+            echo "Crea la variable en Settings -> Secrets and variables -> Actions -> Variables."
+            echo "Formato esperado: projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>/providers/<PROVIDER_ID>"
+            exit 1
+          fi
+          case "$WIF_PROVIDER" in
+            projects/*/locations/global/workloadIdentityPools/*/providers/*)
+              echo "Proveedor OIDC configurado con formato válido."
+              ;;
+            *)
+              echo "ERROR: El formato de GCP_WORKLOAD_IDENTITY_PROVIDER no es válido."
+              exit 1
+              ;;
+          esac
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation (OIDC)
+        id: gcp_auth
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: firebase-adminsdk-fbsvc@audiolibreame.iam.gserviceaccount.com
+          project_id: audiolibreame
+          create_credentials_file: true
+          export_environment_variables: true
+          token_format: access_token
+
+      - name: Deploy to Firebase Hosting (audiolibreame)
+        run: npx --yes firebase-tools@15.37.0 deploy --only hosting --project audiolibreame --non-interactive
+
+      - name: Verify live Firebase Hosting deployment
+        run: |
+          BASE_URL="https://audiolibreame.web.app"
+
+          check_http_200() {
+            local path="$1"
+            local code
+            code=$(curl -sS -o /dev/null -w "%{http_code}" "${BASE_URL}${path}")
+            echo "CHECK ${path} -> HTTP ${code}"
+            if [ "$code" != "200" ]; then
+              echo "ERROR: ${BASE_URL}${path} devolvió HTTP ${code} (esperado 200)."
+              exit 1
+            fi
+          }
+
+          HTML=$(curl -fsSL "${BASE_URL}/")
+          echo "$HTML" | grep -q "AudioLibreaMe" || {
+            echo "ERROR: ${BASE_URL}/ no devuelve la aplicación AudioLibreaMe."
+            exit 1
+          }
+
+          HEADERS=$(curl -fsSI "${BASE_URL}/")
+          echo "$HEADERS" | grep -qi "cross-origin-opener-policy: same-origin" || {
+            echo "ERROR: Falta cabecera Cross-Origin-Opener-Policy: same-origin."
+            exit 1
+          }
+          echo "$HEADERS" | grep -qi "cross-origin-embedder-policy: require-corp" || {
+            echo "ERROR: Falta cabecera Cross-Origin-Embedder-Policy: require-corp."
+            exit 1
+          }
+
+          check_http_200 "/manifest.webmanifest"
+          check_http_200 "/sw.js"
+          check_http_200 "/assets/models/v2/es_ES-sharvard-medium.onnx.json"
+          check_http_200 "/wasm/v2/piper_phonemize.wasm"
+          check_http_200 "/wasm/v2/ort-wasm-simd-threaded.wasm"
+          check_http_200 "/libro/verificacion-spa"
+
+          ONNX_HEADERS=$(curl -fsSI "${BASE_URL}/assets/models/v2/es_ES-sharvard-medium.onnx")
+          echo "$ONNX_HEADERS" | grep -qi "content-length: 76682531" || {
+            echo "ERROR: El modelo ONNX en Hosting no tiene content-length: 76682531."
+            exit 1
+          }
+
+          echo "OK: AudioLibreaMe verificado en vivo en ${BASE_URL}"

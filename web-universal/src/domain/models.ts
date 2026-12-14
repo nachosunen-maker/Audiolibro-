@@ -22,8 +22,8 @@ export const NARRATOR_VOICES: Record<NarratorVoiceId, NarratorVoice> = {
     shortLabel: 'Masculina',
     speakerId: 0,
     language: 'es-ES',
-    modelId: 'es_ES-sharvard-medium',
-    description: 'Voz masculina en español de España (Piper VITS Sharvard, locutor 0)',
+    modelId: 'es_ES-davefx-medium',
+    description: 'Voz masculina en español de España (Piper VITS davefx, con tratamiento de locutor)',
   },
   FEMALE: {
     id: 'FEMALE',

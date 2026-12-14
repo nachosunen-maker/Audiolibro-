@@ -121,9 +121,16 @@ jobs:
           check_http_200 "/manifest.webmanifest"
           check_http_200 "/sw.js"
           check_http_200 "/assets/models/v2/es_ES-sharvard-medium.onnx.json"
+          check_http_200 "/assets/models/v3/es_ES-davefx-medium.onnx.json"
           check_http_200 "/wasm/v2/piper_phonemize.wasm"
           check_http_200 "/wasm/v2/ort-wasm-simd-threaded.wasm"
           check_http_200 "/libro/verificacion-spa"
+
+          DAVEX_HEADERS=$(curl -fsSI "${BASE_URL}/assets/models/v3/es_ES-davefx-medium.onnx")
+          echo "$DAVEX_HEADERS" | grep -qi "content-length: 63149192" || {
+            echo "ERROR: El modelo davefx en Hosting no tiene content-length: 63149192."
+            exit 1
+          }
 
           ONNX_HEADERS=$(curl -fsSI "${BASE_URL}/assets/models/v2/es_ES-sharvard-medium.onnx")
           echo "$ONNX_HEADERS" | grep -qi "content-length: 76682531" || {

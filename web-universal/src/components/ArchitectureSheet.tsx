@@ -132,9 +132,10 @@ export const ArchitectureSheet: React.FC<ArchitectureSheetProps> = ({
                 ningún servidor externo.
               </li>
               <li>
-                <strong>Motor neural Piper VITS (es_ES-sharvard-medium):</strong> Mismo modelo
-                neuronal español que la versión Android (voces masculina y femenina a 22.050 Hz),
-                ejecutado en WebAssembly + ONNX Runtime Web dentro de un Web Worker.
+                <strong>Motor neural Piper VITS:</strong> Voz masculina es_ES-davefx-medium con
+                tratamiento de locutor y voz femenina es_ES-sharvard-medium (22.050 Hz), ejecutadas
+                en WebAssembly + ONNX Runtime Web dentro de un Web Worker. Solo se descarga el
+                modelo de la voz que uses.
               </li>
               <li>
                 <strong>Síntesis bajo demanda por capítulo:</strong> Sin conversión masiva del libro
@@ -204,8 +205,9 @@ export const ArchitectureSheet: React.FC<ArchitectureSheetProps> = ({
                   personal de archivos EPUB sin DRM propiedad del usuario.
                 </p>
                 <p>
-                  <strong>Voz Piper VITS (es_ES-sharvard-medium):</strong> Distribuida bajo licencia
-                  abierta del proyecto Rhasspy / Piper y corpus Sharvard.
+                  <strong>Voces Piper VITS:</strong> Masculina es_ES-davefx-medium (datos CC0 de
+                  NabuCasa) y femenina es_ES-sharvard-medium (licencia abierta del proyecto
+                  Rhasspy / Piper y corpus Sharvard).
                 </p>
                 <p>
                   <strong>eSpeak NG (piper-phonemize WASM):</strong> Licencia GPLv3 para fonetización

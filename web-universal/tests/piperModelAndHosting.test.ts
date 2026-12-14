@@ -23,6 +23,16 @@ const MODEL_JSON_PATH = resolve(
 );
 const EXPECTED_ONNX_SHA256 =
   'b1281e1c9d9ddd2c4c509d85b97f75ac70d28dfc0fc784c6699af7ec21866417';
+const DAVEX_ONNX_PATH = resolve(
+  WEB_ROOT,
+  'public/assets/models/v3/es_ES-davefx-medium.onnx',
+);
+const DAVEX_JSON_PATH = resolve(
+  WEB_ROOT,
+  'public/assets/models/v3/es_ES-davefx-medium.onnx.json',
+);
+const EXPECTED_DAVEX_ONNX_SHA256 =
+  '6826f9ac3fb4aac5c89c597f76ff32e84e7a0dea9469a6f18d1d387b696163eb';
 
 function readWebFile(relPath: string): string {
   return readFileSync(resolve(WEB_ROOT, relPath), 'utf8');
@@ -44,6 +54,21 @@ function headerValue(
 }
 
 describe('Firebase-only hosting, Service Worker & real Piper ONNX model verification', () => {
+  it('verifies davefx male model SHA-256 and metadata (single speaker)', () => {
+    const onnxBytes = readFileSync(DAVEX_ONNX_PATH);
+    const sha256 = createHash('sha256').update(onnxBytes).digest('hex');
+    expect(onnxBytes.byteLength).toBe(63_149_192);
+    expect(sha256).toBe(EXPECTED_DAVEX_ONNX_SHA256);
+    const cfg = JSON.parse(readFileSync(DAVEX_JSON_PATH, 'utf8')) as {
+      audio: { sample_rate: number };
+      num_speakers: number;
+      dataset: string;
+    };
+    expect(cfg.audio.sample_rate).toBe(22050);
+    expect(cfg.num_speakers).toBe(1);
+    expect(cfg.dataset).toBe('davefx');
+  });
+
   it('verifies local Piper ONNX model SHA-256, metadata, and speaker_id_map (M=0, F=1)', () => {
     const onnxBytes = readFileSync(MODEL_ONNX_PATH);
     const sha256 = createHash('sha256').update(onnxBytes).digest('hex');
@@ -86,6 +111,7 @@ describe('Firebase-only hosting, Service Worker & real Piper ONNX model verifica
     expect(sources).toContain('/asset-manifest.json');
     expect(sources).toContain('/wasm/v2/**');
     expect(sources).toContain('/assets/models/v2/**');
+    expect(sources).toContain('/assets/models/v3/**');
     // Sin reglas genéricas de runtime sin versionar.
     expect(sources).not.toContain('**/*.wasm');
     expect(sources).not.toContain('**/*.onnx');
@@ -131,6 +157,7 @@ describe('Firebase-only hosting, Service Worker & real Piper ONNX model verifica
         '/assets/*.css',
         '/assets/*.js',
         '/assets/models/v2/**',
+        '/assets/models/v3/**',
         '/wasm/v2/**',
       ].sort(),
     );
@@ -155,6 +182,12 @@ describe('Firebase-only hosting, Service Worker & real Piper ONNX model verifica
     expect(
       headerValue(rules, '/assets/models/v2/*.onnx.json', 'Content-Type'),
     ).toContain('application/json');
+    expect(
+      headerValue(rules, '/assets/models/v3/*.onnx', 'Content-Type'),
+    ).toBe('application/octet-stream');
+    expect(
+      headerValue(rules, '/assets/models/v3/*.onnx.json', 'Content-Type'),
+    ).toContain('application/json');
 
     // SW, manifiesto de precarga e index siempre frescos.
     for (const source of ['/sw.js', '/asset-manifest.json', '/index.html']) {
@@ -174,6 +207,14 @@ describe('Firebase-only hosting, Service Worker & real Piper ONNX model verifica
     // URLs versionadas del runtime en worker y service worker.
     expect(workerCode).toContain('/assets/models/v2/');
     expect(workerCode).toContain('es_ES-sharvard-medium.onnx');
+    // Voz masculina davefx en v3, con parámetros 4j y tratamiento.
+    expect(workerCode).toContain('/assets/models/v3/es_ES-davefx-medium.onnx');
+    expect(workerCode).toContain('noise_scale: 0.35');
+    expect(workerCode).toContain('length_scale: 1.05');
+    expect(workerCode).toContain('noise_w: 0.5');
+    expect(workerCode).toContain('applyMaleVoiceTreatment');
+    // Una sola sesión ONNX viva: se libera al cambiar de voz.
+    expect(workerCode).toContain('previous.release()');
     expect(workerCode).toContain('/wasm/v2/');
     expect(workerCode).not.toContain("'/assets/models/es_ES");
     expect(workerCode).not.toContain('`/assets/models/es_ES');
@@ -188,6 +229,7 @@ describe('Firebase-only hosting, Service Worker & real Piper ONNX model verifica
     expect(swCode).toContain('if (!isModelOnnx && response');
     expect(swCode).toContain("pathname.startsWith('/wasm/v2/')");
     expect(swCode).toContain("pathname.startsWith('/assets/models/v2/')");
+    expect(swCode).toContain("pathname.startsWith('/assets/models/v3/')");
     expect(swCode).toContain('url.origin !== self.location.origin');
     // El modelo no se precarga en install (solo su config JSON).
     expect(swCode).not.toContain(
@@ -195,6 +237,12 @@ describe('Firebase-only hosting, Service Worker & real Piper ONNX model verifica
     );
     expect(swCode).toContain(
       "'/assets/models/v2/es_ES-sharvard-medium.onnx.json'",
+    );
+    expect(swCode).not.toContain(
+      "'/assets/models/v3/es_ES-davefx-medium.onnx'",
+    );
+    expect(swCode).toContain(
+      "'/assets/models/v3/es_ES-davefx-medium.onnx.json'",
     );
   });
 
@@ -228,6 +276,9 @@ describe('Firebase-only hosting, Service Worker & real Piper ONNX model verifica
     // Destinos versionados y sin copia JSEP.
     expect(syncCode).toContain("'public/wasm/v2'");
     expect(syncCode).toContain("'public/assets/models/v2'");
+    expect(syncCode).toContain("'public/assets/models/v3'");
+    expect(syncCode).toContain('vits-piper-es_ES-davefx-medium.tar.bz2');
+    expect(syncCode).toContain(EXPECTED_DAVEX_ONNX_SHA256);
     expect(syncCode).not.toContain('.jsep.');
     expect(syncCode).toContain('ort-wasm-simd-threaded.wasm');
     expect(syncCode).toContain('ort-wasm-simd-threaded.mjs');
@@ -245,6 +296,9 @@ describe('Firebase-only hosting, Service Worker & real Piper ONNX model verifica
     expect(verifyCode).toContain('wasm/v2/ort-wasm-simd-threaded.wasm');
     expect(verifyCode).toContain(
       'assets/models/v2/es_ES-sharvard-medium.onnx',
+    );
+    expect(verifyCode).toContain(
+      'assets/models/v3/es_ES-davefx-medium.onnx',
     );
     expect(verifyCode).toContain('asset-manifest.json');
     expect(verifyCode).toContain('duplicado');
@@ -344,6 +398,51 @@ describe('Firebase-only hosting, Service Worker & real Piper ONNX model verifica
       }
       expect(!sameLength || diffSamples > 500).toBe(true);
 
+      await session.release();
+    },
+    30_000,
+  );
+
+  it(
+    'runs real ONNX inference with es_ES-davefx-medium.onnx (male voice, 4j scales)',
+    async () => {
+      const cfg = JSON.parse(readFileSync(DAVEX_JSON_PATH, 'utf8')) as {
+        audio: { sample_rate: number };
+        phoneme_id_map: Record<string, number[]>;
+      };
+      const onnxBytes = readFileSync(DAVEX_ONNX_PATH);
+      ort.env.wasm.numThreads = 1;
+      const session = await ort.InferenceSession.create(new Uint8Array(onnxBytes), {
+        executionProviders: ['wasm'],
+      });
+      const bos = cfg.phoneme_id_map['^'][0];
+      const pad = cfg.phoneme_id_map['_'][0];
+      const eos = cfg.phoneme_id_map['$'][0];
+      const phonemeIds = [
+        bos, pad,
+        cfg.phoneme_id_map['o'][0], pad,
+        cfg.phoneme_id_map['l'][0], pad,
+        cfg.phoneme_id_map['a'][0], pad,
+        eos,
+      ];
+      const out = await session.run({
+        input: new ort.Tensor(
+          'int64',
+          BigInt64Array.from(phonemeIds.map((n) => BigInt(n))),
+          [1, phonemeIds.length],
+        ),
+        input_lengths: new ort.Tensor(
+          'int64',
+          BigInt64Array.from([BigInt(phonemeIds.length)]),
+          [1],
+        ),
+        // Parámetros 4j aprobados.
+        scales: new ort.Tensor('float32', Float32Array.from([0.35, 1.05, 0.5]), [3]),
+      });
+      const tensor = out.output || Object.values(out)[0];
+      const floats = tensor.data as Float32Array;
+      expect(floats.length).toBeGreaterThan(2000);
+      expect(hasAudibleSignal(floats)).toBe(true);
       await session.release();
     },
     30_000,

@@ -22,25 +22,49 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const webRoot = resolve(__dirname, '..');
 
-// Rutas versionadas e inmutables (fase 2): el runtime se sirve
-// desde /wasm/v2/ y /assets/models/v2/ con Cache-Control immutable.
-// Si el motor o el modelo cambian, se sube la versión del
-// directorio (v3, ...) en vez de reutilizar la URL.
+// Rutas versionadas e inmutables: el runtime se sirve desde
+// /wasm/v2/ y cada modelo desde su directorio versionado
+// (/assets/models/v2/ sharvard femenina, /assets/models/v3/ davefx
+// masculina) con Cache-Control immutable. Si un modelo cambia, se
+// sube la versión de su directorio en vez de reutilizar la URL.
 const wasmRoot = resolve(webRoot, 'public/wasm');
 const wasmDest = resolve(webRoot, 'public/wasm/v2');
 const modelsRoot = resolve(webRoot, 'public/assets/models');
-const modelsDest = resolve(webRoot, 'public/assets/models/v2');
 
-const MODEL_ARCHIVE_URL =
-  'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-es_ES-sharvard-medium.tar.bz2';
-const EXPECTED_ARCHIVE_SHA256 =
-  'b30a7a83df0518f0ee1c7039506648cade99f1f9b498fc49ed2ced2e2536bb5a';
-const EXPECTED_ONNX_SHA256 =
-  'b1281e1c9d9ddd2c4c509d85b97f75ac70d28dfc0fc784c6699af7ec21866417';
-const EXPECTED_ONNX_SIZE_BYTES = 76_682_531;
-
-const ONNX_FILENAME = 'es_ES-sharvard-medium.onnx';
-const CONFIG_FILENAME = 'es_ES-sharvard-medium.onnx.json';
+// Un modelo Piper por voz, desde los archivos oficiales de
+// sherpa-onnx (tts-models), con SHA-256 fijado de archivo y ONNX.
+// Los .onnx no se versionan en git (ver .gitignore): se descargan y
+// verifican aquí, y en el navegador solo se baja el de la voz usada.
+const PIPER_MODELS = [
+  {
+    voice: 'FEMALE (sharvard, locutora 1)',
+    destDir: 'public/assets/models/v2',
+    archiveUrl:
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-es_ES-sharvard-medium.tar.bz2',
+    archivePrefix: 'vits-piper-es_ES-sharvard-medium',
+    archiveSha256:
+      'b30a7a83df0518f0ee1c7039506648cade99f1f9b498fc49ed2ced2e2536bb5a',
+    onnxFilename: 'es_ES-sharvard-medium.onnx',
+    configFilename: 'es_ES-sharvard-medium.onnx.json',
+    onnxSha256:
+      'b1281e1c9d9ddd2c4c509d85b97f75ac70d28dfc0fc784c6699af7ec21866417',
+    onnxSizeBytes: 76_682_531,
+  },
+  {
+    voice: 'MALE (davefx)',
+    destDir: 'public/assets/models/v3',
+    archiveUrl:
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-es_ES-davefx-medium.tar.bz2',
+    archivePrefix: 'vits-piper-es_ES-davefx-medium',
+    archiveSha256:
+      'a3f6beb54a9cb893279f72978a22f807a4d9fc9c7848157b524d5cc7b7f58b22',
+    onnxFilename: 'es_ES-davefx-medium.onnx',
+    configFilename: 'es_ES-davefx-medium.onnx.json',
+    onnxSha256:
+      '6826f9ac3fb4aac5c89c597f76ff32e84e7a0dea9469a6f18d1d387b696163eb',
+    onnxSizeBytes: 63_149_192,
+  },
+];
 
 // Solo la variante WASM que usa el worker (proveedor `wasm`).
 // La variante JSEP (WebGPU, ~29 MB) no se copia: nadie la pide y
@@ -122,12 +146,12 @@ async function sha256File(filePath) {
   return hash.digest('hex');
 }
 
-async function isValidLocalOnnx(filePath) {
+async function isValidLocalOnnx(filePath, model) {
   if (!existsSync(filePath)) return false;
   const stats = statSync(filePath);
-  if (stats.size !== EXPECTED_ONNX_SIZE_BYTES) return false;
+  if (stats.size !== model.onnxSizeBytes) return false;
   const actualSha = await sha256File(filePath);
-  return actualSha === EXPECTED_ONNX_SHA256;
+  return actualSha === model.onnxSha256;
 }
 
 /**
@@ -179,10 +203,11 @@ function syncWasmAssets() {
 /**
  * Borra el modelo/config de la ruta antigua sin versionar
  * (public/assets/models/*.onnx[.json]) una vez que la copia
- * válida vive en v2/, para que no se duplique en dist/.
+ * válida vive en su directorio versionado, para que no se
+ * duplique en dist/.
  */
-function pruneLegacyModelAssets() {
-  for (const fileName of [ONNX_FILENAME, CONFIG_FILENAME]) {
+function pruneLegacyModelAssets(model) {
+  for (const fileName of [model.onnxFilename, model.configFilename]) {
     const legacyPath = resolve(modelsRoot, fileName);
     if (existsSync(legacyPath)) {
       rmSync(legacyPath, { force: true });
@@ -193,40 +218,41 @@ function pruneLegacyModelAssets() {
   }
 }
 
-async function ensureOfficialPiperModel() {
+async function ensureOfficialPiperModel(model) {
+  const modelsDest = resolve(webRoot, model.destDir);
   mkdirSync(modelsDest, { recursive: true });
 
-  const onnxDest = resolve(modelsDest, ONNX_FILENAME);
-  const configDest = resolve(modelsDest, CONFIG_FILENAME);
-  const legacyOnnx = resolve(modelsRoot, ONNX_FILENAME);
-  const legacyConfig = resolve(modelsRoot, CONFIG_FILENAME);
+  const onnxDest = resolve(modelsDest, model.onnxFilename);
+  const configDest = resolve(modelsDest, model.configFilename);
+  const legacyOnnx = resolve(modelsRoot, model.onnxFilename);
+  const legacyConfig = resolve(modelsRoot, model.configFilename);
 
   // Migración desde la ruta sin versionar: reutilizar la copia
-  // local ya verificada en vez de volver a descargar 76,7 MB.
-  if (!(await isValidLocalOnnx(onnxDest)) && (await isValidLocalOnnx(legacyOnnx))) {
+  // local ya verificada en vez de volver a descargar decenas de MB.
+  if (!(await isValidLocalOnnx(onnxDest, model)) && (await isValidLocalOnnx(legacyOnnx, model))) {
     copyFileSync(legacyOnnx, onnxDest);
     console.log(
-      '[sync-runtime-assets] Modelo Piper migrado a public/assets/models/v2/ desde la ruta antigua.',
+      `[sync-runtime-assets] Modelo ${model.onnxFilename} migrado a ${model.destDir}/ desde la ruta antigua.`,
     );
   }
   if (!existsSync(configDest) && existsSync(legacyConfig)) {
     copyFileSync(legacyConfig, configDest);
   }
 
-  if ((await isValidLocalOnnx(onnxDest)) && existsSync(configDest)) {
-    pruneLegacyModelAssets();
+  if ((await isValidLocalOnnx(onnxDest, model)) && existsSync(configDest)) {
+    pruneLegacyModelAssets(model);
     console.log(
-      `[sync-runtime-assets] Modelo Piper ONNX ya verificado en v2/ (${EXPECTED_ONNX_SIZE_BYTES} bytes, SHA-256 OK). Se omite la descarga.`,
+      `[sync-runtime-assets] Modelo ${model.voice} ya verificado en ${model.destDir}/ (${model.onnxSizeBytes} bytes, SHA-256 OK). Se omite la descarga.`,
     );
     return;
   }
 
   const workDir = mkdtempSync(join(tmpdir(), 'audiolibreame-piper-'));
-  const archivePath = join(workDir, 'vits-piper-es_ES-sharvard-medium.tar.bz2');
+  const archivePath = join(workDir, `${model.archivePrefix}.tar.bz2`);
 
   try {
-    console.log(`[sync-runtime-assets] Descargando archivo oficial de Piper: ${MODEL_ARCHIVE_URL}`);
-    const response = await fetch(MODEL_ARCHIVE_URL, {
+    console.log(`[sync-runtime-assets] Descargando archivo oficial de Piper (${model.voice}): ${model.archiveUrl}`);
+    const response = await fetch(model.archiveUrl, {
       redirect: 'follow',
       headers: { 'User-Agent': 'AudioLibreaMe-Web-Build' },
     });
@@ -240,15 +266,14 @@ async function ensureOfficialPiperModel() {
     await pipeline(Readable.fromWeb(response.body), createWriteStream(archivePath));
 
     const archiveSha256 = await sha256File(archivePath);
-    if (archiveSha256 !== EXPECTED_ARCHIVE_SHA256) {
+    if (archiveSha256 !== model.archiveSha256) {
       throw new Error(
-        `Integridad SHA-256 inválida para el archivo comprimido. Esperado: ${EXPECTED_ARCHIVE_SHA256}, obtenido: ${archiveSha256}`,
+        `Integridad SHA-256 inválida para el archivo comprimido. Esperado: ${model.archiveSha256}, obtenido: ${archiveSha256}`,
       );
     }
     console.log(`[sync-runtime-assets] SHA-256 del archivo comprimido verificado (${archiveSha256}).`);
 
     // Extraer únicamente el modelo ONNX y su JSON usando tarfile (r:bz2) de Python 3 (disponible en Ubuntu runner y contenedores mínimos sin binario bzip2)
-    const archivePrefix = 'vits-piper-es_ES-sharvard-medium';
     const pyExtract = [
       'import sys, tarfile',
       'archive, dest, prefix, onnx_name, cfg_name = sys.argv[1:6]',
@@ -262,39 +287,39 @@ async function ensureOfficialPiperModel() {
 
     execFileSync(
       'python3',
-      ['-c', pyExtract, archivePath, workDir, archivePrefix, ONNX_FILENAME, CONFIG_FILENAME],
+      ['-c', pyExtract, archivePath, workDir, model.archivePrefix, model.onnxFilename, model.configFilename],
       { stdio: 'pipe' },
     );
 
-    const extractedOnnx = join(workDir, archivePrefix, ONNX_FILENAME);
-    const extractedConfig = join(workDir, archivePrefix, CONFIG_FILENAME);
+    const extractedOnnx = join(workDir, model.archivePrefix, model.onnxFilename);
+    const extractedConfig = join(workDir, model.archivePrefix, model.configFilename);
 
     if (!existsSync(extractedOnnx) || !existsSync(extractedConfig)) {
       throw new Error(
-        'La extracción del archivo oficial no generó es_ES-sharvard-medium.onnx y es_ES-sharvard-medium.onnx.json.',
+        `La extracción del archivo oficial no generó ${model.onnxFilename} y ${model.configFilename}.`,
       );
     }
 
     const onnxSize = statSync(extractedOnnx).size;
-    if (onnxSize !== EXPECTED_ONNX_SIZE_BYTES) {
+    if (onnxSize !== model.onnxSizeBytes) {
       throw new Error(
-        `Tamaño inválido para ${ONNX_FILENAME}. Esperado: ${EXPECTED_ONNX_SIZE_BYTES} bytes, obtenido: ${onnxSize} bytes.`,
+        `Tamaño inválido para ${model.onnxFilename}. Esperado: ${model.onnxSizeBytes} bytes, obtenido: ${onnxSize} bytes.`,
       );
     }
 
     const onnxSha256 = await sha256File(extractedOnnx);
-    if (onnxSha256 !== EXPECTED_ONNX_SHA256) {
+    if (onnxSha256 !== model.onnxSha256) {
       throw new Error(
-        `Integridad SHA-256 inválida para ${ONNX_FILENAME}. Esperado: ${EXPECTED_ONNX_SHA256}, obtenido: ${onnxSha256}`,
+        `Integridad SHA-256 inválida para ${model.onnxFilename}. Esperado: ${model.onnxSha256}, obtenido: ${onnxSha256}`,
       );
     }
 
     copyFileSync(extractedOnnx, onnxDest);
     copyFileSync(extractedConfig, configDest);
-    pruneLegacyModelAssets();
+    pruneLegacyModelAssets(model);
 
     console.log(
-      `[sync-runtime-assets] Modelo Piper ONNX y JSON verificados y copiados a v2/ (${onnxSize} bytes, SHA-256 ${onnxSha256}).`,
+      `[sync-runtime-assets] Modelo ${model.voice} ONNX y JSON verificados y copiados a ${model.destDir}/ (${onnxSize} bytes, SHA-256 ${onnxSha256}).`,
     );
   } finally {
     rmSync(workDir, { recursive: true, force: true });
@@ -304,9 +329,11 @@ async function ensureOfficialPiperModel() {
 async function main() {
   syncBase64Assets();
   syncWasmAssets();
-  await ensureOfficialPiperModel();
+  for (const model of PIPER_MODELS) {
+    await ensureOfficialPiperModel(model);
+  }
   console.log(
-    '[sync-runtime-assets] Recursos WASM (public/wasm/v2/) y modelo Piper (public/assets/models/v2/) listos.',
+    '[sync-runtime-assets] Recursos WASM (public/wasm/v2/) y modelos Piper (v2 sharvard femenina, v3 davefx masculina) listos.',
   );
 }
 

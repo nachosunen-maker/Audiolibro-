@@ -246,19 +246,31 @@ export async function getStorageUsageSummary(): Promise<StorageUsageSummary> {
   };
 }
 
+/**
+ * Versión de la voz masculina en las claves de audio: al cambiar el
+ * modelo/tratamiento (sharvard → davefx «4j» + locutor) sube la
+ * versión para que los fragmentos antiguos no se mezclen con los
+ * nuevos; el orquestador los detecta por clave distinta y
+ * resintetiza. Libros y progreso no se tocan. La femenina sigue en
+ * su clave histórica.
+ */
+export function voiceAudioKeyTag(voiceId: NarratorVoiceId): string {
+  return voiceId === 'MALE' ? 'MALE-v2' : voiceId;
+}
+
 export function makeChunkAudioKey(
   chapterId: string,
   voiceId: NarratorVoiceId,
   chunkIndex: number,
 ): string {
-  return `chunk:${chapterId}:${voiceId}:${chunkIndex}`;
+  return `chunk:${chapterId}:${voiceAudioKeyTag(voiceId)}:${chunkIndex}`;
 }
 
 export function makeChapterAudioKey(
   chapterId: string,
   voiceId: NarratorVoiceId,
 ): string {
-  return `chapter:${chapterId}:${voiceId}`;
+  return `chapter:${chapterId}:${voiceAudioKeyTag(voiceId)}`;
 }
 
 export interface ImportBookResult {

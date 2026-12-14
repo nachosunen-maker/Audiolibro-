@@ -198,6 +198,33 @@
           }
         ],
         "source": "/assets/*.jpg"
+      },
+      {
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=31536000, immutable"
+          }
+        ],
+        "source": "/assets/models/v3/**"
+      },
+      {
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/octet-stream"
+          }
+        ],
+        "source": "/assets/models/v3/*.onnx"
+      },
+      {
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/json; charset=utf-8"
+          }
+        ],
+        "source": "/assets/models/v3/*.onnx.json"
       }
     ],
     "ignore": [

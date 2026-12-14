@@ -39,16 +39,20 @@ const STATIC_PRECACHE_URLS = [
   '/assets/fonts/plus_jakarta_sans.ttf',
 ];
 
-// Configuración del modelo (4,8 KB): se precarga en la caché del
-// runtime para que el worker la tenga sin red. El .onnx no.
+// Configuración de los modelos (pocos KB): se precarga en la caché
+// del runtime para que el worker la tenga sin red. Los .onnx no:
+// cada uno se descarga bajo demanda solo si se usa su voz
+// (v3 davefx masculina, v2 sharvard femenina).
 const RUNTIME_PRECACHE_URLS = [
+  '/assets/models/v3/es_ES-davefx-medium.onnx.json',
   '/assets/models/v2/es_ES-sharvard-medium.onnx.json',
 ];
 
 function isVersionedRuntimePath(pathname) {
   return (
     pathname.startsWith('/wasm/v2/') ||
-    pathname.startsWith('/assets/models/v2/')
+    pathname.startsWith('/assets/models/v2/') ||
+    pathname.startsWith('/assets/models/v3/')
   );
 }
 

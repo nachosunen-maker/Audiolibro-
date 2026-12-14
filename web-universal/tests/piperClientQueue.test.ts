@@ -5,7 +5,7 @@ interface WorkerMessage {
   type: string;
   requestId?: string;
   text?: string;
-  speakerId?: number;
+  voiceId?: string;
 }
 
 /** Worker falso: registra mensajes y deja emitir respuestas a mano. */
@@ -68,7 +68,7 @@ describe('PiperLocalClient: cola de síntesis y cancelación', () => {
 
     const worker = FakeWorker.instances[0];
     expect(worker.synthesizeMessages()).toHaveLength(1);
-    expect(worker.synthesizeMessages()[0]).toMatchObject({ text: 'Primero.', speakerId: 0 });
+    expect(worker.synthesizeMessages()[0]).toMatchObject({ text: 'Primero.', voiceId: 'MALE' });
 
     worker.emitResult(worker.synthesizeMessages()[0].requestId as string, 1);
     await expect(first).resolves.toMatchObject({ durationMs: 100 });
@@ -76,7 +76,7 @@ describe('PiperLocalClient: cola de síntesis y cancelación', () => {
 
     // El segundo solo se envía cuando el primero ha terminado.
     expect(worker.synthesizeMessages()).toHaveLength(2);
-    expect(worker.synthesizeMessages()[1]).toMatchObject({ text: 'Segundo.', speakerId: 1 });
+    expect(worker.synthesizeMessages()[1]).toMatchObject({ text: 'Segundo.', voiceId: 'FEMALE' });
 
     worker.emitResult(worker.synthesizeMessages()[1].requestId as string, 2);
     expect(Array.from((await second).wavBytes)).toEqual([2, 2, 2]);

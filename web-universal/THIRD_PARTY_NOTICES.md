@@ -12,12 +12,21 @@ Las narraciones generadas por AudioLibreaMe se producen de forma sintética en e
 
 ---
 
-## 2. Modelo de voz Piper `es_ES-sharvard-medium`
+## 2. Modelos de voz Piper
 
-- **Artefacto:** `vits-piper-es_ES-sharvard-medium` (Piper VITS, 22.050 Hz, 2 locutores en español peninsular: ID `0` masculino / ID `1` femenino).
+### 2.1 Voz masculina `es_ES-davefx-medium`
+
+- **Artefacto:** `vits-piper-es_ES-davefx-medium` (Piper VITS, 22.050 Hz, 1 locutor en español peninsular).
+- **Proyecto Piper:** https://github.com/rhasspy/piper
+- **Datos de entrenamiento:** https://github.com/NabuCasa/voice-datasets — licencia **CC0** (dominio público), según la MODEL_CARD del modelo.
+- **Uso en esta web:** voz masculina por defecto, con parámetros de inferencia propios y tratamiento de audio local (anti-metal/nasal, pitch y filtro de locutor). El modelo solo se descarga si se escucha esta voz, se guarda en la caché del navegador y se ejecuta localmente; no se versiona en este repositorio.
+
+### 2.2 Voz femenina `es_ES-sharvard-medium`
+
+- **Artefacto:** `vits-piper-es_ES-sharvard-medium` (Piper VITS, 22.050 Hz, 2 locutores en español peninsular; en esta web se usa la locutora ID `1`).
 - **Proyecto Piper:** https://github.com/rhasspy/piper
 - **Licencia de los pesos y configuración** (`es_ES-sharvard-medium.onnx`, `es_ES-sharvard-medium.onnx.json`): MIT License, según los avisos del proyecto original.
-- **Uso en esta web:** el modelo se descarga en la primera escucha, se guarda en la caché del navegador y se ejecuta localmente; no se versiona en este repositorio.
+- **Uso en esta web:** voz femenina. El modelo solo se descarga si se escucha esta voz, se guarda en la caché del navegador y se ejecuta localmente; no se versiona en este repositorio.
 
 ---
 

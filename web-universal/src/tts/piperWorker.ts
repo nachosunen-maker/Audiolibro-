@@ -4,6 +4,8 @@
 // arrastra también el proveedor JSEP/WebGPU (ort-wasm-simd-threaded.jsep.wasm,
 // ~29,5 MB) que esta app no usa; '/wasm' deja únicamente el proveedor wasm.
 import * as ort from 'onnxruntime-web/wasm';
+import { applyMaleVoiceTreatment } from '../domain/audioTreatment';
+import type { NarratorVoiceId } from '../domain/models';
 import {
   encodePcm16ToWav,
   floatSamplesToPcm16Le,
@@ -14,30 +16,75 @@ import {
 } from '../domain/textPreprocessor';
 
 /**
- * Contrato de caché del modelo con el service worker (public/sw.js)
+ * Contrato de caché de los modelos con el service worker (public/sw.js)
  * ------------------------------------------------------------------
- * - URLs versionadas: modelo y su JSON en /assets/models/v2/, binarios de
- *   ejecución (ORT + fonemizador) en /wasm/v2/. Al cambiar de versión se
- *   cambia la URL, nunca se sobrescribe el contenido de una URL existente
- *   (se sirven immutable), así que no hace falta invalidar nada.
- * - La caché del modelo es MODEL_CACHE_NAME y la ÚNICA escritura del .onnx
- *   la hace este worker, con cache.put() sobre un clon en streaming de la
- *   respuesta de red (ver loadModelOnnxBytes). El service worker NO debe
- *   hacer cache.put() de respuestas .onnx: si lo hiciera habría doble
- *   escritura de 76,7 MB y carreras entre ambas. El SW sí puede servir el
- *   .onnx desde caché (cache.match) y debe mantener MODEL_CACHE_NAME en su
- *   lista de cachés que sobreviven al activate.
- * - Este worker no depende de que el SW controle la primera visita: antes
- *   de descargar comprueba la caché y, si descarga, cachea él mismo el clon.
- *   Con o sin SW, el modelo queda guardado una sola vez.
- * - La entrada antigua sin versionar (/assets/models/es_ES-...onnx) queda
- *   huérfana tras pasar a v2; borrarla es tarea de integración del SW.
+ * - Dos modelos, uno por voz, descarga bajo demanda: solo se baja el
+ *   de la voz que se escucha.
+ *   · MALE   → es_ES-davefx-medium en /assets/models/v3/ (~63 MB),
+ *     con los parámetros y el tratamiento de la muestra «4j»
+ *     aprobada + filtro de locutor (ver domain/audioTreatment.ts).
+ *   · FEMALE → es_ES-sharvard-medium (locutora 1) en
+ *     /assets/models/v2/ (~77 MB), parámetros actuales, sin
+ *     tratamiento.
+ * - URLs versionadas e inmutables: al cambiar un modelo se sube la
+ *   versión del directorio, nunca se sobrescribe una URL existente.
+ * - La caché es MODEL_CACHE_NAME y la ÚNICA escritura de cada .onnx
+ *   la hace este worker, con cache.put() sobre un clon en streaming
+ *   de la respuesta de red (ver loadModelOnnxBytes). El service
+ *   worker NO debe hacer cache.put() de respuestas .onnx: habría
+ *   doble escritura y carreras. El SW sí sirve los .onnx desde
+ *   caché (cache.match) y mantiene MODEL_CACHE_NAME en activate.
+ * - Este worker no depende de que el SW controle la primera visita:
+ *   antes de descargar comprueba la caché y, si descarga, cachea él
+ *   mismo el clon. Con o sin SW, cada modelo se guarda una sola vez.
+ * - Memoria móvil: solo hay UNA sesión ONNX viva. Al cambiar de voz
+ *   se libera la sesión anterior (release) antes de crear la nueva;
+ *   las configuraciones JSON (pocos KB) sí quedan cacheadas. Volver
+ *   a la otra voz recarga su modelo desde la caché local, sin red.
  */
 const MODEL_CACHE_NAME = 'audiolibreame-piper-models-v1';
-const MODEL_CONFIG_URL = '/assets/models/v2/es_ES-sharvard-medium.onnx.json';
-const MODEL_ONNX_URL = '/assets/models/v2/es_ES-sharvard-medium.onnx';
 const WASM_BASE_URL = '/wasm/v2/';
 const PHONEMIZER_SCRIPT_URL = '/wasm/v2/piper_phonemize.js';
+
+interface VoiceModelSpec {
+  modelId: string;
+  configUrl: string;
+  onnxUrl: string;
+  speakerId: number;
+  /** Sobrescribe la inferencia del JSON del modelo si se define. */
+  inferenceOverride?: { noise_scale: number; length_scale: number; noise_w: number };
+  interSentenceSilenceSeconds: number;
+  /** Tratamiento 4j + locutor: solo voz masculina. */
+  applyMaleTreatment: boolean;
+  downloadLabel: string;
+}
+
+const VOICE_MODELS: Record<NarratorVoiceId, VoiceModelSpec> = {
+  MALE: {
+    modelId: 'es_ES-davefx-medium',
+    configUrl: '/assets/models/v3/es_ES-davefx-medium.onnx.json',
+    onnxUrl: '/assets/models/v3/es_ES-davefx-medium.onnx',
+    speakerId: 0,
+    // Parámetros de la muestra 4j aprobada por Nacho.
+    inferenceOverride: { noise_scale: 0.35, length_scale: 1.05, noise_w: 0.5 },
+    interSentenceSilenceSeconds: 0.35,
+    applyMaleTreatment: true,
+    downloadLabel: 'voz masculina Piper es_ES-davefx-medium (una sola vez, ~63 MB)',
+  },
+  FEMALE: {
+    modelId: 'es_ES-sharvard-medium',
+    configUrl: '/assets/models/v2/es_ES-sharvard-medium.onnx.json',
+    onnxUrl: '/assets/models/v2/es_ES-sharvard-medium.onnx',
+    speakerId: 1,
+    interSentenceSilenceSeconds: 0.12,
+    applyMaleTreatment: false,
+    downloadLabel: 'voz femenina Piper es_ES-sharvard-medium (una sola vez, ~77 MB)',
+  },
+};
+
+function normalizeVoiceId(voiceId: unknown): NarratorVoiceId {
+  return voiceId === 'FEMALE' ? 'FEMALE' : 'MALE';
+}
 
 interface PiperConfig {
   audio: { sample_rate: number };
@@ -64,14 +111,14 @@ interface PhonemizerInstance {
 }
 
 type WorkerRequest =
-  | { type: 'WARMUP' }
+  | { type: 'WARMUP'; voiceId?: NarratorVoiceId }
   | {
       type: 'SYNTHESIZE';
       requestId: string;
       text: string;
-      speakerId: number;
+      voiceId: NarratorVoiceId;
     }
-  | { type: 'CHECK_CACHE' };
+  | { type: 'CHECK_CACHE'; voiceId?: NarratorVoiceId };
 
 type WorkerResponse =
   | { type: 'DOWNLOAD_PROGRESS'; loaded: number; total: number; fraction: number; message: string }
@@ -86,12 +133,13 @@ type WorkerResponse =
     }
   | { type: 'ERROR'; requestId?: string; message: string };
 
-let configCache: PiperConfig | null = null;
+const configCacheByVoice = new Map<NarratorVoiceId, PiperConfig>();
 let ortSession: ort.InferenceSession | null = null;
+let ortSessionVoice: NarratorVoiceId | null = null;
 let phonemizerFactory: PhonemizerFactory | null = null;
 let phonemizerInstance: PhonemizerInstance | null = null;
 let phonemizerInstancePromise: Promise<PhonemizerInstance> | null = null;
-let initPromise: Promise<void> | null = null;
+const initPromiseByVoice = new Map<NarratorVoiceId, Promise<void>>();
 
 function post(msg: WorkerResponse, transfer?: Transferable[]): void {
   if (transfer && transfer.length > 0) {
@@ -110,28 +158,30 @@ async function openModelCache(): Promise<Cache | null> {
   }
 }
 
-async function isModelCached(): Promise<boolean> {
+async function isModelCached(voiceId: NarratorVoiceId): Promise<boolean> {
   const cache = await openModelCache();
   if (!cache) return false;
   try {
-    return Boolean(await cache.match(MODEL_ONNX_URL));
+    return Boolean(await cache.match(VOICE_MODELS[voiceId].onnxUrl));
   } catch {
     return false;
   }
 }
 
-async function loadPiperConfig(): Promise<PiperConfig> {
-  if (configCache) return configCache;
-  const resp = await fetch(MODEL_CONFIG_URL);
+async function loadPiperConfig(voiceId: NarratorVoiceId): Promise<PiperConfig> {
+  const cached = configCacheByVoice.get(voiceId);
+  if (cached) return cached;
+  const resp = await fetch(VOICE_MODELS[voiceId].configUrl);
   if (!resp.ok) {
     throw new Error(`No se pudo cargar la configuración del modelo Piper (${resp.status}).`);
   }
-  configCache = (await resp.json()) as PiperConfig;
-  return configCache;
+  const config = (await resp.json()) as PiperConfig;
+  configCacheByVoice.set(voiceId, config);
+  return config;
 }
 
 /**
- * Carga los bytes del modelo con una sola copia en RAM de JS (76,7 MB):
+ * Carga los bytes del modelo de una voz con una sola copia en RAM de JS:
  * - Si ya está en Cache API: un único arrayBuffer() para ONNX Runtime.
  * - Si hay que descargarlo: el clon de la respuesta se guarda con
  *   cache.put() en streaming (nunca se lee en JS) mientras el original se
@@ -142,10 +192,11 @@ async function loadPiperConfig(): Promise<PiperConfig> {
  * - Si cache.put() falla (cuota, etc.) la descarga sigue siendo válida para
  *   la sesión: guardar en caché es best-effort, no un requisito.
  */
-async function loadModelOnnxBytes(): Promise<Uint8Array> {
+async function loadModelOnnxBytes(voiceId: NarratorVoiceId): Promise<Uint8Array> {
+  const spec = VOICE_MODELS[voiceId];
   const cache = await openModelCache();
   if (cache) {
-    const cachedResp = await cache.match(MODEL_ONNX_URL).catch(() => undefined);
+    const cachedResp = await cache.match(spec.onnxUrl).catch(() => undefined);
     if (cachedResp) {
       post({
         type: 'DOWNLOAD_PROGRESS',
@@ -163,10 +214,10 @@ async function loadModelOnnxBytes(): Promise<Uint8Array> {
     loaded: 0,
     total: 0,
     fraction: 0,
-    message: 'Descargando voz neural Piper es_ES-sharvard-medium (una sola vez, ~73 MB)…',
+    message: `Descargando ${spec.downloadLabel}…`,
   });
 
-  const response = await fetch(MODEL_ONNX_URL);
+  const response = await fetch(spec.onnxUrl);
   if (!response.ok) {
     throw new Error(
       `No se pudo descargar el modelo Piper ONNX (HTTP ${response.status}). Comprueba tu conexión.`,
@@ -178,7 +229,7 @@ async function loadModelOnnxBytes(): Promise<Uint8Array> {
   let cachePutPromise: Promise<void> | null = null;
   if (cache) {
     try {
-      cachePutPromise = cache.put(MODEL_ONNX_URL, response.clone()).catch(() => undefined);
+      cachePutPromise = cache.put(spec.onnxUrl, response.clone()).catch(() => undefined);
     } catch {
       cachePutPromise = null;
     }
@@ -194,7 +245,7 @@ async function loadModelOnnxBytes(): Promise<Uint8Array> {
 
   let modelBytes: Uint8Array;
   if (response.body && total > 0) {
-    modelBytes = await readBodyIntoPreallocated(response.body, total);
+    modelBytes = await readBodyIntoPreallocated(response.body, total, spec.modelId);
   } else {
     // Sin tamaño fiable: una sola lectura completa mientras el clon se
     // cachea en paralelo; sin progreso fino, pero sin copias extra.
@@ -215,7 +266,11 @@ async function loadModelOnnxBytes(): Promise<Uint8Array> {
   return modelBytes;
 }
 
-async function readBodyIntoPreallocated(body: ReadableStream<Uint8Array>, total: number): Promise<Uint8Array> {
+async function readBodyIntoPreallocated(
+  body: ReadableStream<Uint8Array>,
+  total: number,
+  modelId: string,
+): Promise<Uint8Array> {
   const bytes = new Uint8Array(total);
   const reader = body.getReader();
   let loaded = 0;
@@ -253,7 +308,7 @@ async function readBodyIntoPreallocated(body: ReadableStream<Uint8Array>, total:
       loaded: received,
       total,
       fraction,
-      message: `Descargando voz Piper es_ES: ${loadedMb} MB / ${totalMb} MB`,
+      message: `Descargando voz Piper ${modelId}: ${loadedMb} MB / ${totalMb} MB`,
     });
   }
 
@@ -363,12 +418,13 @@ function enqueuePhonemize<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
-async function ensureInitialized(): Promise<void> {
-  if (ortSession && configCache && phonemizerInstance) return;
-  if (initPromise) return initPromise;
+async function ensureInitialized(voiceId: NarratorVoiceId): Promise<void> {
+  if (ortSession && ortSessionVoice === voiceId && phonemizerInstance) return;
+  const pending = initPromiseByVoice.get(voiceId);
+  if (pending) return pending;
 
-  initPromise = (async () => {
-    const config = await loadPiperConfig();
+  const promise = (async () => {
+    const config = await loadPiperConfig(voiceId);
 
     // El fonemizador (wasm + 18 MB de datos) se instancia en paralelo a la
     // descarga del modelo; si falla, el error se propaga al esperarlo abajo.
@@ -382,14 +438,24 @@ async function ensureInitialized(): Promise<void> {
         ? Math.min(4, navigator.hardwareConcurrency || 2)
         : 1;
 
-    if (!ortSession) {
-      const modelBytes = await loadModelOnnxBytes();
+    if (!ortSession || ortSessionVoice !== voiceId) {
+      // Una sola sesión ONNX viva (memoria móvil): liberar la de la
+      // otra voz antes de crear esta. La síntesis está serializada,
+      // así que nunca se libera una sesión en uso.
+      if (ortSession) {
+        const previous = ortSession;
+        ortSession = null;
+        ortSessionVoice = null;
+        await previous.release().catch(() => undefined);
+      }
+      const modelBytes = await loadModelOnnxBytes(voiceId);
       // ORT se queda con su copia interna; modelBytes queda sin referencias
-      // al salir de aquí y el GC puede liberar los 76,7 MB de JS.
+      // al salir de aquí y el GC puede liberar los MB de JS.
       ortSession = await ort.InferenceSession.create(modelBytes, {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all',
       });
+      ortSessionVoice = voiceId;
     }
 
     await phonemizerReady;
@@ -397,14 +463,21 @@ async function ensureInitialized(): Promise<void> {
     post({
       type: 'READY',
       sampleRate: config.audio?.sample_rate || PIPER_SAMPLE_RATE,
-      modelCached: await isModelCached(),
+      modelCached: await isModelCached(voiceId),
     });
   })().catch((err) => {
-    initPromise = null;
+    initPromiseByVoice.delete(voiceId);
     throw err;
   });
 
-  return initPromise;
+  initPromiseByVoice.set(voiceId, promise);
+  // No retener la promesa resuelta: un cambio de voz posterior debe
+  // poder reinicializar (la sesión viva se comprueba arriba).
+  void promise.then(
+    () => initPromiseByVoice.delete(voiceId),
+    () => undefined,
+  );
+  return promise;
 }
 
 async function phonemizeSpanishToIds(text: string, config: PiperConfig): Promise<number[][]> {
@@ -490,12 +563,14 @@ async function phonemizeSpanishToIds(text: string, config: PiperConfig): Promise
 
 async function synthesizeText(
   rawText: string,
-  speakerId: number,
+  voiceId: NarratorVoiceId,
 ): Promise<{ wavBytes: Uint8Array; durationMs: number; synthesisMs: number }> {
   const startedAt = performance.now();
-  await ensureInitialized();
+  const spec = VOICE_MODELS[voiceId];
+  await ensureInitialized(voiceId);
+  const config = configCacheByVoice.get(voiceId);
 
-  if (!ortSession || !configCache) {
+  if (!ortSession || ortSessionVoice !== voiceId || !config) {
     throw new Error('El motor Piper VITS no está inicializado.');
   }
 
@@ -504,19 +579,21 @@ async function synthesizeText(
     throw new Error('El fragmento no contiene texto narrable.');
   }
 
-  const sentences = await phonemizeSpanishToIds(prepared, configCache);
+  const sentences = await phonemizeSpanishToIds(prepared, config);
   if (sentences.length === 0) {
     throw new Error('eSpeak NG no pudo generar fonemas para este fragmento.');
   }
 
-  const sampleRate = configCache.audio?.sample_rate || PIPER_SAMPLE_RATE;
-  const noiseScale = configCache.inference?.noise_scale ?? 0.667;
-  const lengthScale = configCache.inference?.length_scale ?? 1.0;
-  const noiseW = configCache.inference?.noise_w ?? 0.8;
-  const safeSpeakerId = speakerId === 1 ? 1 : 0;
+  const sampleRate = config.audio?.sample_rate || PIPER_SAMPLE_RATE;
+  const inference = spec.inferenceOverride ?? config.inference;
+  const noiseScale = inference?.noise_scale ?? 0.667;
+  const lengthScale = inference?.length_scale ?? 1.0;
+  const noiseW = inference?.noise_w ?? 0.8;
 
   const pcmSegments: Int16Array[] = [];
-  const interSentenceSilence = new Int16Array(Math.round(sampleRate * 0.12));
+  const interSentenceSilence = new Int16Array(
+    Math.round(sampleRate * spec.interSentenceSilenceSeconds),
+  );
 
   for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
     const ids = sentences[sIdx];
@@ -529,8 +606,8 @@ async function synthesizeText(
       scales: new ort.Tensor('float32', Float32Array.from([noiseScale, lengthScale, noiseW]), [3]),
     };
 
-    if (configCache.num_speakers > 1) {
-      feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(safeSpeakerId)]), [1]);
+    if (config.num_speakers > 1) {
+      feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(spec.speakerId)]), [1]);
     }
 
     const outputs = await ortSession.run(feeds);
@@ -539,8 +616,13 @@ async function synthesizeText(
       throw new Error('Piper ONNX no devolvió tensor de audio.');
     }
 
-    const floatSamples = outputTensor.data as Float32Array;
-    if (floatSamples.length > 0 && hasAudibleSignal(floatSamples, 0.0005)) {
+    const rawSamples = outputTensor.data as Float32Array;
+    if (rawSamples.length > 0 && hasAudibleSignal(rawSamples, 0.0005)) {
+      // Voz masculina: tratamiento 4j + locutor de radio (ver
+      // domain/audioTreatment.ts). La femenina va sin tratar.
+      const floatSamples = spec.applyMaleTreatment
+        ? applyMaleVoiceTreatment(rawSamples, sampleRate)
+        : rawSamples;
       pcmSegments.push(floatSamplesToPcm16Le(floatSamples));
       if (sIdx < sentences.length - 1) {
         pcmSegments.push(interSentenceSilence);
@@ -567,11 +649,11 @@ async function synthesizeText(
   return { wavBytes, durationMs, synthesisMs };
 }
 
-// Cola de síntesis del worker: los mensajes SYNTHESIZE se procesan de uno en
-// uno, en orden de llegada, para que nunca se solapen dos inferencias sobre
-// la misma sesión ONNX ni dos llamadas al fonemizador. CHECK_CACHE y WARMUP
-// no entran en la cola: la inicialización está deduplicada por initPromise y
-// el fonemizador por su mutex, así que no pueden romperla.
+// Cola del worker: SYNTHESIZE y WARMUP se procesan de uno en uno, en
+// orden de llegada, para que nunca se solapen dos inferencias sobre la
+// sesión ONNX viva ni un cambio de voz (que libera la sesión anterior)
+// caiga a mitad de una inferencia. CHECK_CACHE no entra en la cola: es
+// una lectura de caché sin efectos.
 let synthesisQueue: Promise<void> = Promise.resolve();
 
 function enqueueSynthesis(task: () => Promise<void>): void {
@@ -582,26 +664,34 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data;
 
   if (msg.type === 'CHECK_CACHE') {
-    void isModelCached().then((cached) => post({ type: 'CACHE_STATUS', cached }));
+    void isModelCached(normalizeVoiceId(msg.voiceId)).then((cached) =>
+      post({ type: 'CACHE_STATUS', cached }),
+    );
     return;
   }
 
   if (msg.type === 'WARMUP') {
-    ensureInitialized().catch((error: unknown) => {
-      const message =
-        error instanceof Error ? error.message : 'Error inesperado al preparar el motor Piper.';
-      // Sin requestId: es un aviso de inicialización, no el fallo de un
-      // fragmento concreto (cada SYNTHESIZE recibe su propio ERROR).
-      post({ type: 'ERROR', message });
+    // En la misma cola que la síntesis: calentar la otra voz libera la
+    // sesión viva, y eso nunca debe pasar a mitad de una inferencia.
+    enqueueSynthesis(async () => {
+      try {
+        await ensureInitialized(normalizeVoiceId(msg.voiceId));
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Error inesperado al preparar el motor Piper.';
+        // Sin requestId: es un aviso de inicialización, no el fallo de un
+        // fragmento concreto (cada SYNTHESIZE recibe su propio ERROR).
+        post({ type: 'ERROR', message });
+      }
     });
     return;
   }
 
   if (msg.type === 'SYNTHESIZE') {
-    const { requestId, text, speakerId } = msg;
+    const { requestId, text, voiceId } = msg;
     enqueueSynthesis(async () => {
       try {
-        const result = await synthesizeText(text, speakerId);
+        const result = await synthesizeText(text, normalizeVoiceId(voiceId));
         // Transferir el buffer del WAV sin copiarlo si la vista lo cubre
         // entero (encodePcm16ToWav siempre devuelve una vista exacta); solo
         // se copia si alguna vez dejara de serlo.

@@ -2,7 +2,7 @@
 
 AudioLibreaMe convierte tus libros **EPUB en audiolibro directamente en tu dispositivo**. Esta es la versión web universal: una sola aplicación web instalable (PWA) pensada para funcionar en Android, iPhone, iPad, Windows, Mac y Linux, sin hacer una versión distinta para cada sistema.
 
-- **Dos voces en español, masculina y femenina**, generadas en el propio aparato con Piper (`es_ES-sharvard-medium`). No hay voces en la nube.
+- **Dos voces en español, masculina y femenina**, generadas en el propio aparato con Piper: masculina `es_ES-davefx-medium` con tratamiento anti-metal/nasal y filtro de locutor de radio, femenina `es_ES-sharvard-medium`. No hay voces en la nube.
 - **Privacidad sin cuentas:** el EPUB, los capítulos, el audio generado y tu progreso se quedan en tu navegador (IndexedDB). El servidor solo entrega los archivos de la aplicación; tu libro no se sube a ningún sitio.
 - **Buffer progresivo, como en la app Android:** no tienes que esperar a que se convierta el libro entero. El capítulo se divide en fragmentos, la reproducción empieza en cuanto el primero está listo y la generación sigue por delante de donde vas escuchando, con una ventana adaptativa (de 90 segundos en aparatos justos a varios minutos en equipos potentes). Si saltas de capítulo, la generación se reorienta a tu nuevo punto.
 - Biblioteca con portadas y progreso, lector de capítulos, velocidad de reproducción y temas claro y oscuro.
@@ -12,7 +12,7 @@ Vídeo de presentación: https://youtu.be/Z-AdAvznDEM
 
 ## Primera descarga: aviso importante
 
-La voz funciona en local, y eso tiene un precio la primera vez: al escuchar por primera vez se descargan el modelo de voz y el motor de síntesis, en torno a **111 MB** en total. Hazlo con wifi. Después quedan guardados en la caché del navegador y la aplicación funciona sin conexión.
+La voz funciona en local, y eso tiene un precio la primera vez: al escuchar por primera vez se descargan el modelo de la voz que uses (masculina ~63 MB, femenina ~77 MB) y el motor de síntesis; en total, en torno a **97 MB** con la voz masculina o **111 MB** con la femenina. Hazlo con wifi. Solo se descarga el modelo de la voz que escuches. Después queda guardado en la caché del navegador y la aplicación funciona sin conexión.
 
 ## Estado actual (honesto)
 
@@ -32,7 +32,7 @@ npm run build     # sincroniza recursos, comprueba tipos y compila en dist/
 npm run verify-dist  # verifica que dist/ contiene todo lo necesario
 ```
 
-`npm run dev`, `npm test` y `npm run build` ejecutan antes `sync-assets`, que descarga el modelo Piper oficial y los binarios WASM, verificando su integridad SHA-256, y los coloca en `public/`. Esos artefactos (modelo ONNX y WASM/datos) **no se versionan en git**: están en `.gitignore` y se regeneran en cada máquina.
+`npm run dev`, `npm test` y `npm run build` ejecutan antes `sync-assets`, que descarga los modelos Piper oficiales (davefx y sharvard) y los binarios WASM, verificando su integridad SHA-256, y los coloca en `public/`. Esos artefactos (modelo ONNX y WASM/datos) **no se versionan en git**: están en `.gitignore` y se regeneran en cada máquina.
 
 Los iconos, la imagen de biblioteca vacía y las dos fuentes tampoco se versionan como binarios: la herramienta usada para subir este repositorio solo acepta archivos de texto UTF-8, así que esos seis archivos viven como texto base64 en `assets-src/` (`*.b64`) y `sync-assets` los decodifica a su ruta exacta en `public/assets/`, verificando su SHA-256. El resultado visual es idéntico al binario original. Si cambias alguno, regenera su `.b64` con `base64 -w 76 public/assets/<archivo> > assets-src/<archivo>.b64` y actualiza el hash esperado en `scripts/sync-runtime-assets.mjs`.
 

@@ -10,7 +10,10 @@ const distDir = process.argv[2]
   ? resolve(process.cwd(), process.argv[2])
   : resolve(__dirname, '../dist');
 
-const EXPECTED_ONNX_SIZE_BYTES = 76_682_531;
+const EXPECTED_MODELS = [
+  { relPath: 'assets/models/v2/es_ES-sharvard-medium.onnx', sizeBytes: 76_682_531 },
+  { relPath: 'assets/models/v3/es_ES-davefx-medium.onnx', sizeBytes: 63_149_192 },
+];
 
 function fail(message) {
   console.error(`[verify-dist] ERROR: ${message}`);
@@ -30,6 +33,8 @@ const requiredFiles = [
   'assets/fonts/plus_jakarta_sans.ttf',
   'assets/models/v2/es_ES-sharvard-medium.onnx',
   'assets/models/v2/es_ES-sharvard-medium.onnx.json',
+  'assets/models/v3/es_ES-davefx-medium.onnx',
+  'assets/models/v3/es_ES-davefx-medium.onnx.json',
   'wasm/v2/piper_phonemize.js',
   'wasm/v2/piper_phonemize.wasm',
   'wasm/v2/piper_phonemize.data',
@@ -44,13 +49,15 @@ for (const rel of requiredFiles) {
   }
 }
 
-const onnxRelPath = 'assets/models/v2/es_ES-sharvard-medium.onnx';
-const onnxSize = statSync(resolve(distDir, onnxRelPath)).size;
-if (onnxSize !== EXPECTED_ONNX_SIZE_BYTES) {
-  fail(
-    `Tamaño inesperado en dist/${onnxRelPath} (${onnxSize} != ${EXPECTED_ONNX_SIZE_BYTES}).`,
-  );
+for (const model of EXPECTED_MODELS) {
+  const size = statSync(resolve(distDir, model.relPath)).size;
+  if (size !== model.sizeBytes) {
+    fail(
+      `Tamaño inesperado en dist/${model.relPath} (${size} != ${model.sizeBytes}).`,
+    );
+  }
 }
+const expectedOnnxPaths = new Set(EXPECTED_MODELS.map((m) => m.relPath));
 
 const indexHtml = readFileSync(resolve(distDir, 'index.html'), 'utf8');
 if (!indexHtml.includes('AudioLibreaMe')) {
@@ -87,14 +94,18 @@ if (jsepFiles.length > 0) {
 }
 
 // Runtime solo en rutas versionadas: nada suelto en wasm/ ni en
-// assets/models/ fuera de v2/, y ningún WASM emitido por Vite en
+// assets/models/ fuera de v2/ y v3/, y ningún WASM emitido por Vite en
 // assets/ (duplicado del de wasm/v2/).
 for (const rel of allFiles) {
   if (rel.startsWith('wasm/') && !rel.startsWith('wasm/v2/')) {
     fail(`Runtime WASM fuera de la ruta versionada wasm/v2/: ${rel}`);
   }
-  if (rel.startsWith('assets/models/') && !rel.startsWith('assets/models/v2/')) {
-    fail(`Modelo fuera de la ruta versionada assets/models/v2/: ${rel}`);
+  if (
+    rel.startsWith('assets/models/') &&
+    !rel.startsWith('assets/models/v2/') &&
+    !rel.startsWith('assets/models/v3/')
+  ) {
+    fail(`Modelo fuera de las rutas versionadas assets/models/v2|v3/: ${rel}`);
   }
   if (rel.endsWith('.wasm') && !rel.startsWith('wasm/v2/')) {
     fail(
@@ -102,7 +113,7 @@ for (const rel of allFiles) {
         'Debe existir una sola copia, la de sync-assets.',
     );
   }
-  if (rel.endsWith('.onnx') && rel !== onnxRelPath) {
+  if (rel.endsWith('.onnx') && !expectedOnnxPaths.has(rel)) {
     fail(`Copia extra del modelo ONNX en dist/: ${rel}`);
   }
 }
@@ -180,6 +191,7 @@ for (const expected of [
   '/asset-manifest.json',
   '/wasm/v2/',
   '/assets/models/v2/',
+  '/assets/models/v3/',
   'Promise.allSettled',
 ]) {
   if (!swCode.includes(expected)) {
@@ -193,5 +205,5 @@ if (/\.addAll\s*\(/.test(swCode)) {
 console.log(
   `[verify-dist] OK: ${requiredFiles.length} recursos obligatorios y ` +
     `${manifestAssets.length} assets de precarga verificados en dist/ ` +
-    `(ONNX ${onnxSize} bytes, sin JSEP ni WASM duplicado).`,
+    `(ONNX sharvard ${EXPECTED_MODELS[0].sizeBytes} + davefx ${EXPECTED_MODELS[1].sizeBytes} bytes, sin JSEP ni WASM duplicado).`,
 );

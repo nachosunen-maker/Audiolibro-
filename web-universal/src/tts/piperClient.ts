@@ -1,4 +1,4 @@
-import { NARRATOR_VOICES, type NarratorVoiceId } from '../domain/models';
+import type { NarratorVoiceId } from '../domain/models';
 
 export interface ModelDownloadEvent {
   loaded: number;
@@ -16,7 +16,7 @@ export interface SynthesisChunkResult {
 interface QueuedJob {
   requestId: string;
   text: string;
-  speakerId: number;
+  voiceId: NarratorVoiceId;
   resolve: (result: SynthesisChunkResult) => void;
   reject: (err: Error) => void;
   signal?: AbortSignal;
@@ -177,7 +177,7 @@ export class PiperLocalClient {
         type: 'SYNTHESIZE',
         requestId: job.requestId,
         text: job.text,
-        speakerId: job.speakerId,
+        voiceId: job.voiceId,
       });
     } catch (err) {
       this.finishRunning(job.requestId, (j) =>
@@ -221,16 +221,16 @@ export class PiperLocalClient {
     return this.modelCached;
   }
 
-  async checkCache(): Promise<void> {
+  async checkCache(voiceId: NarratorVoiceId = 'MALE'): Promise<void> {
     if (typeof Worker === 'undefined') return;
-    this.ensureWorker().postMessage({ type: 'CHECK_CACHE' });
+    this.ensureWorker().postMessage({ type: 'CHECK_CACHE', voiceId });
   }
 
-  async warmup(): Promise<void> {
+  async warmup(voiceId: NarratorVoiceId = 'MALE'): Promise<void> {
     if (typeof Worker === 'undefined') {
       throw new Error('Este navegador no soporta Web Workers para síntesis local.');
     }
-    this.ensureWorker().postMessage({ type: 'WARMUP' });
+    this.ensureWorker().postMessage({ type: 'WARMUP', voiceId });
   }
 
   synthesizeChunk(
@@ -251,13 +251,12 @@ export class PiperLocalClient {
     const requestId = `req_${Date.now()}_${this.requestCounter}_${Math.random()
       .toString(36)
       .slice(2, 8)}`;
-    const speakerId = NARRATOR_VOICES[voiceId].speakerId;
 
     return new Promise<SynthesisChunkResult>((resolve, reject) => {
       const job: QueuedJob = {
         requestId,
         text,
-        speakerId,
+        voiceId,
         resolve,
         reject,
         signal,
